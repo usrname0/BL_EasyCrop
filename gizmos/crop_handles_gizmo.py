@@ -213,24 +213,22 @@ class EASYCROP_GT_crop_handle(Gizmo):
         if not region or not region.view2d:
             return
 
-        corners, (pivot_x, pivot_y), (scale_x, scale_y, flip_x, flip_y) = \
+        corners, (center_x, center_y), (scale_x, scale_y, flip_x, flip_y) = \
             get_strip_geometry_with_flip_support(strip, scene)
         edge_midpoints = get_edge_midpoints(corners)
 
         view2d = region.view2d
-        res_x = scene.render.resolution_x
-        res_y = scene.render.resolution_y
 
         # No blend handling here: the two primitives each set and restore their
         # own, so all three draw paths composite the same way whatever pass
         # Blender calls them from.
 
         screen_corners = [
-            Vector(res_to_screen(c.x, c.y, res_x, res_y, view2d))
+            Vector(res_to_screen(c.x, c.y, scene, view2d))
             for c in corners
         ]
         screen_midpoints = [
-            Vector(res_to_screen(m.x, m.y, res_x, res_y, view2d))
+            Vector(res_to_screen(m.x, m.y, scene, view2d))
             for m in edge_midpoints
         ]
         # The same angle refresh() gives the gizmos, from the same helper, so
@@ -253,7 +251,7 @@ class EASYCROP_GT_crop_handle(Gizmo):
                                 ACCENT_COLOR if dragged else HANDLE_COLOR)
 
         # Draw center handle
-        center_screen = res_to_screen(pivot_x, pivot_y, res_x, res_y, view2d)
+        center_screen = res_to_screen(center_x, center_y, scene, view2d)
         draw_crop_symbol_at(center_screen[0], center_screen[1], HANDLE_COLOR)
 
     def _commit(self, context):
@@ -368,7 +366,7 @@ class EASYCROP_GT_crop_handle(Gizmo):
             return
 
         dx_res, dy_res, flip_x, flip_y = compute_crop_delta(
-            delta[0], delta[1], region.view2d, strip)
+            delta[0], delta[1], region.view2d, strip, context.scene)
         strip_width, strip_height = get_strip_dimensions(strip, context.scene)
 
         # Convert gizmo handle type/index to unified handle index (0-7)
@@ -486,20 +484,18 @@ class EASYCROP_GGT_crop_handles(GizmoGroup):
         # every handle on the matrix_basis it was last given - positions that
         # still look right, on a strip whose geometry has moved - and dragging
         # one then edits a crop field that does not match where it is drawn.
-        corners, (pivot_x, pivot_y), (scale_x, scale_y, flip_x, flip_y) = \
+        corners, (center_x, center_y), (scale_x, scale_y, flip_x, flip_y) = \
             get_strip_geometry_with_flip_support(active_strip, scene)
         edge_midpoints = get_edge_midpoints(corners)
 
-        res_x = scene.render.resolution_x
-        res_y = scene.render.resolution_y
         view2d = region.view2d
 
         screen_corners = [
-            Vector(res_to_screen(c.x, c.y, res_x, res_y, view2d))
+            Vector(res_to_screen(c.x, c.y, scene, view2d))
             for c in corners
         ]
         screen_midpoints = [
-            Vector(res_to_screen(m.x, m.y, res_x, res_y, view2d))
+            Vector(res_to_screen(m.x, m.y, scene, view2d))
             for m in edge_midpoints
         ]
 
@@ -524,7 +520,7 @@ class EASYCROP_GGT_crop_handles(GizmoGroup):
             gizmo.hide = gizmo.suppressed
 
         # Position center handle (8)
-        screen_co = res_to_screen(pivot_x, pivot_y, res_x, res_y, view2d)
+        screen_co = res_to_screen(center_x, center_y, scene, view2d)
         self.gizmos[8].matrix_basis = Matrix.Translation((screen_co[0], screen_co[1], 0))
         self.gizmos[8].hide = False
 

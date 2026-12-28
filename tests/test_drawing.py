@@ -136,8 +136,8 @@ def both_paths(strip):
     midpoints = get_edge_midpoints(corners)
     view2d = FakeView2D()
 
-    screen = [Vector(res_to_screen(c.x, c.y, WIDTH, HEIGHT, view2d)) for c in corners]
-    screen += [Vector(res_to_screen(m.x, m.y, WIDTH, HEIGHT, view2d)) for m in midpoints]
+    screen = [Vector(res_to_screen(c.x, c.y, scene, view2d)) for c in corners]
+    screen += [Vector(res_to_screen(m.x, m.y, scene, view2d)) for m in midpoints]
 
     # Both paths call handle_screen_angle - the real one, so that a change to
     # it is a change to what this test measures. The drag path hands the result
@@ -218,7 +218,7 @@ def test_an_unrotated_strip_gives_exactly_zero():
         scene = bpy.context.scene
         corners, _, _ = get_strip_geometry_with_flip_support(strip, scene)
         view2d = FakeView2D()
-        screen = [Vector(res_to_screen(c.x, c.y, WIDTH, HEIGHT, view2d)) for c in corners]
+        screen = [Vector(res_to_screen(c.x, c.y, scene, view2d)) for c in corners]
 
         angle = handle_screen_angle(screen)
         check(f"{label} derives an angle under the draw threshold",

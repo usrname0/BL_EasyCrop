@@ -56,6 +56,19 @@ with what caused it, and `GRABBED` names the handle actually picked.
 Not answerable by warping the pointer: see `../../BLENDER.md` -> *A scripted
 hover cannot be trusted without a call-count control*.
 
+## `strip_sizes_gui.py`
+
+Draws every croppable strip type in the preview and compares what is lit with
+the outline the addon computes.
+
+    blender.exe --factory-startup --python tests/spikes/strip_sizes_gui.py \
+        -- <scratch dir> <a movie> <a movie with rotation metadata>
+
+Quits by itself and prints one `SIZE` line per case. `tests/test_sizes.py` checks
+most of this against a render; this one adds what a render cannot show - pixel
+aspect, the preview's own render size, and scene strips drawn by the viewport -
+plus movies. Run it when Blender gains a strip type or changes how one is sized.
+
 ## `compare_shot.py`
 
 Shoots the crop handles from whichever copy of the addon it is pointed at, with

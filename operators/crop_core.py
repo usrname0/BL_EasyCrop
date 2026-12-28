@@ -131,20 +131,43 @@ def get_strip_rotation(strip):
 
 
 def get_strip_dimensions(strip, scene):
-    """The strip's original pixel dimensions as (width, height).
+    """The strip's own pixel dimensions as (width, height).
 
-    Falls back to the render resolution for a strip with no image elements.
+    This is the canvas strip.crop is measured in, which each strip type keeps
+    somewhere different. Everything not named here - text, masks, metas,
+    adjustment layers, effects and scene strips showing a sequencer - is
+    composited at the render resolution, and so is a strip whose source is
+    missing.
     """
-    strip_width = scene.render.resolution_x
-    strip_height = scene.render.resolution_y
+    width = height = 0
 
-    if hasattr(strip, 'elements') and strip.elements and len(strip.elements) > 0:
-        elem = strip.elements[0]
-        if hasattr(elem, 'orig_width') and hasattr(elem, 'orig_height'):
-            strip_width = elem.orig_width
-            strip_height = elem.orig_height
+    if strip.type == 'IMAGE':
+        # A sequence can mix sizes. An element's size reads 0 until Blender has
+        # loaded that image, so the first one stands in.
+        for elem in (strip.strip_elem_from_frame(scene.frame_current),
+                     *strip.elements[:1]):
+            if elem and elem.orig_width and elem.orig_height:
+                width, height = elem.orig_width, elem.orig_height
+                break
+    elif strip.type == 'MOVIE':
+        if strip.elements:
+            width = strip.elements[0].orig_width
+            height = strip.elements[0].orig_height
+    elif strip.type == 'MOVIECLIP':
+        if strip.clip:
+            width, height = strip.clip.size
+    elif strip.type == 'SCENE':
+        if strip.scene and strip.scene_input == 'CAMERA':
+            render = strip.scene.render
+            width = render.resolution_x * render.resolution_percentage // 100
+            height = render.resolution_y * render.resolution_percentage // 100
+    elif strip.type == 'COLOR' and hasattr(strip, 'width'):
+        # Since 5.2. Earlier color strips always fill the frame.
+        width, height = strip.width, strip.height
 
-    return strip_width, strip_height
+    if width and height:
+        return width, height
+    return scene.render.resolution_x, scene.render.resolution_y
 
 
 def get_edge_midpoints(corners):
@@ -159,12 +182,20 @@ def get_edge_midpoints(corners):
     return midpoints
 
 
-def res_to_screen(point_x, point_y, res_x, res_y, view2d):
+def get_pixel_aspect(scene):
+    """How much wider than tall the preview draws one image pixel."""
+    return scene.render.pixel_aspect_x / scene.render.pixel_aspect_y
+
+
+def res_to_screen(point_x, point_y, scene, view2d):
     """Convert resolution-space coordinates to region pixels via view2d."""
     # Resolution space has its origin at the bottom-left of the frame; the
-    # preview's View2D has its origin at the frame center.
+    # preview's View2D has its origin at the frame center, and is stretched
+    # horizontally by the pixel aspect.
+    render = scene.render
     return view2d.view_to_region(
-        point_x - res_x / 2, point_y - res_y / 2, clip=False)
+        (point_x - render.resolution_x / 2) * get_pixel_aspect(scene),
+        point_y - render.resolution_y / 2, clip=False)
 
 
 def handle_screen_angle(screen_corners):
@@ -212,15 +243,14 @@ def handle_window_position(strip, scene, region, handle_index):
         handle_pos = get_edge_midpoints(corners)[handle_index - 4]
 
     screen_x, screen_y = res_to_screen(
-        handle_pos.x, handle_pos.y,
-        scene.render.resolution_x, scene.render.resolution_y, region.view2d)
+        handle_pos.x, handle_pos.y, scene, region.view2d)
 
     x = min(max(int(screen_x), 0), max(region.width - 1, 0))
     y = min(max(int(screen_y), 0), max(region.height - 1, 0))
     return (region.x + x, region.y + y)
 
 
-def compute_crop_delta(dx_pixels, dy_pixels, view2d, strip):
+def compute_crop_delta(dx_pixels, dy_pixels, view2d, strip, scene):
     """Convert a screen-pixel drag delta into strip-image-space crop deltas.
 
     Returns (dx_res, dy_res, flip_x, flip_y), ready for apply_crop_changes.
@@ -229,7 +259,7 @@ def compute_crop_delta(dx_pixels, dy_pixels, view2d, strip):
     # assumed - region_to_view is affine, not linear.
     p1 = view2d.region_to_view(0, 0)
     p2 = view2d.region_to_view(dx_pixels, dy_pixels)
-    dx_view = p2[0] - p1[0]
+    dx_view = (p2[0] - p1[0]) / get_pixel_aspect(scene)
     dy_view = p2[1] - p1[1]
 
     flip_x, flip_y = get_strip_flip_state(strip)
@@ -518,7 +548,9 @@ def apply_crop_changes(handle_index, strip, dx_res, dy_res, crop_base,
 def get_strip_geometry_with_flip_support(strip, scene):
     """Strip corner positions in resolution space, with Mirror X/Y applied.
 
-    Returns (corners, (pivot_x, pivot_y), (scale_x, scale_y, flip_x, flip_y)).
+    Returns (corners, (center_x, center_y), (scale_x, scale_y, flip_x, flip_y)).
+    The center is the middle of the uncropped image, not the pivot - a moved
+    origin can put that off screen.
 
     WARNING: the strip must be croppable - filter with hasattr(strip, 'crop')
     before calling. Every strip type with a crop also has a transform, but a
@@ -546,20 +578,24 @@ def get_strip_geometry_with_flip_support(strip, scene):
     scaled_width = strip_width * scale_x
     scaled_height = strip_height * scale_y
 
-    # A strip sits centered in the frame, then moves by its offset.
-    left = (res_x - scaled_width) / 2 + offset_x
-    right = (res_x + scaled_width) / 2 + offset_x
-    bottom = (res_y - scaled_height) / 2 + offset_y
-    top = (res_y + scaled_height) / 2 + offset_y
+    # A strip sits centered in the frame, moves by its offset, and scales and
+    # rotates about its origin - a fraction of the uncropped, unscaled image.
+    origin_x, origin_y = strip.transform.origin
+    pivot_x = res_x / 2 + offset_x + (origin_x - 0.5) * strip_width
+    pivot_y = res_y / 2 + offset_y + (origin_y - 0.5) * strip_height
+    center_x = pivot_x - (origin_x - 0.5) * scaled_width
+    center_y = pivot_y - (origin_y - 0.5) * scaled_height
+
+    left = center_x - scaled_width / 2
+    right = center_x + scaled_width / 2
+    bottom = center_y - scaled_height / 2
+    top = center_y + scaled_height / 2
 
     # Crop is stored in original image pixels, so it scales with the strip.
     left += crop_left * scale_x
     right -= crop_right * scale_x
     bottom += crop_bottom * scale_y
     top -= crop_top * scale_y
-
-    pivot_x = res_x / 2 + offset_x
-    pivot_y = res_y / 2 + offset_y
 
     # Mirroring reflects the strip about the frame's center line, and takes the
     # rotation pivot with it.
@@ -569,6 +605,7 @@ def get_strip_geometry_with_flip_support(strip, scene):
         left = new_left
         right = new_right
         pivot_x = res_x - pivot_x
+        center_x = res_x - center_x
 
     if flip_y:
         new_bottom = res_y - top
@@ -576,6 +613,7 @@ def get_strip_geometry_with_flip_support(strip, scene):
         bottom = new_bottom
         top = new_top
         pivot_y = res_y - pivot_y
+        center_y = res_y - center_y
 
     # BL, TL, TR, BR - the order every handle index in this module assumes.
     corners = [
@@ -590,10 +628,12 @@ def get_strip_geometry_with_flip_support(strip, scene):
         if flip_x != flip_y:
             angle = -angle
 
-        center = Vector((pivot_x, pivot_y))
-        corners = [rotate_point(c, angle, center) for c in corners]
+        pivot = Vector((pivot_x, pivot_y))
+        corners = [rotate_point(c, angle, pivot) for c in corners]
+        center_x, center_y = rotate_point(
+            Vector((center_x, center_y)), angle, pivot)
 
-    return corners, (pivot_x, pivot_y), (scale_x, scale_y, flip_x, flip_y)
+    return corners, (center_x, center_y), (scale_x, scale_y, flip_x, flip_y)
 
 
 # --- State management functions ---

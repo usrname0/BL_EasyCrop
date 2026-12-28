@@ -391,15 +391,13 @@ class EASYCROP_OT_crop(bpy.types.Operator):
         edge_midpoints = get_edge_midpoints(corners)
 
         view2d = context.region.view2d
-        res_x = scene.render.resolution_x
-        res_y = scene.render.resolution_y
 
         screen_corners = [
-            Vector(res_to_screen(c.x, c.y, res_x, res_y, view2d))
+            Vector(res_to_screen(c.x, c.y, scene, view2d))
             for c in corners
         ]
         screen_midpoints = [
-            Vector(res_to_screen(m.x, m.y, res_x, res_y, view2d))
+            Vector(res_to_screen(m.x, m.y, scene, view2d))
             for m in edge_midpoints
         ]
 
@@ -449,7 +447,7 @@ class EASYCROP_OT_crop(bpy.types.Operator):
         self.mouse_last = (event.mouse_region_x, event.mouse_region_y)
 
         dx_res, dy_res, flip_x, flip_y = compute_crop_delta(
-            dx, dy, context.region.view2d, strip)
+            dx, dy, context.region.view2d, strip, context.scene)
         strip_width, strip_height = get_strip_dimensions(strip, context.scene)
         self.crop_current = apply_crop_changes(
             self.active_corner, strip, dx_res, dy_res,
@@ -523,11 +521,9 @@ class EASYCROP_OT_crop(bpy.types.Operator):
         corners, _, _ = get_strip_geometry_with_flip_support(strip, scene)
 
         view2d = context.region.view2d
-        res_x = scene.render.resolution_x
-        res_y = scene.render.resolution_y
 
         screen_corners = [
-            Vector(res_to_screen(c.x, c.y, res_x, res_y, view2d))
+            Vector(res_to_screen(c.x, c.y, scene, view2d))
             for c in corners
         ]
 

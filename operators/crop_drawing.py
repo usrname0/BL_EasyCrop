@@ -169,7 +169,7 @@ def draw_crop_handles():
     mouse_x = draw_data.get('mouse_x', 0)
     mouse_y = draw_data.get('mouse_y', 0)
 
-    corners, (pivot_x, pivot_y), _ = \
+    corners, (center_x, center_y), _ = \
         get_strip_geometry_with_flip_support(strip, scene)
     edge_midpoints = get_edge_midpoints(corners)
 
@@ -178,17 +178,15 @@ def draw_crop_handles():
         return
 
     view2d = region.view2d
-    res_x = scene.render.resolution_x
-    res_y = scene.render.resolution_y
 
     screen_corners = [
-        res_to_screen(c.x, c.y, res_x, res_y, view2d) for c in corners
+        res_to_screen(c.x, c.y, scene, view2d) for c in corners
     ]
     screen_midpoints = [
-        res_to_screen(m.x, m.y, res_x, res_y, view2d) for m in edge_midpoints
+        res_to_screen(m.x, m.y, scene, view2d) for m in edge_midpoints
     ]
 
-    screen_center = res_to_screen(pivot_x, pivot_y, res_x, res_y, view2d)
+    screen_center = res_to_screen(center_x, center_y, scene, view2d)
     draw_crop_symbol_at(screen_center[0], screen_center[1])
 
     # Handles a collapsed crop has made useless are neither drawn nor lit nor
