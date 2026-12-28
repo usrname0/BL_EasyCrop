@@ -40,6 +40,7 @@ import inspect
 import sys
 import traceback
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import bpy
@@ -342,7 +343,12 @@ def test_the_gizmo_converts_its_handle_numbering():
     warp_src = inspect.getsource(EASYCROP_GT_crop_handle._warp_cursor_to_handle)
 
     check("uses the shared helper", "handle_window_position" in warp_src, True)
-    check("offsets edge handles by four", "+ 4" in warp_src, True)
+    check("by the flat number", "self.flat_index" in warp_src, True)
+
+    flat_index = cast(Any, EASYCROP_GT_crop_handle.flat_index).fget
+    numbers = [flat_index(SimpleNamespace(handle_type=kind, handle_index=i))
+               for kind in ("corner", "edge") for i in range(4)]
+    check("corners then edges", numbers, list(range(8)))
 
 
 def main():

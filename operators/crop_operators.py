@@ -13,13 +13,14 @@ import bpy
 from mathutils import Vector
 
 from .crop_core import (
-    get_crop_state, set_crop_active, get_draw_data, set_draw_data,
+    is_crop_active, set_crop_active, get_draw_data, set_draw_data,
     get_draw_handle, set_draw_handle, clear_crop_state,
-    get_strip_geometry_with_flip_support, is_strip_visible_at_frame, point_in_polygon,
-    get_strips, get_selected_strips,
-    get_strip_dimensions, get_edge_midpoints, get_strip_flip_state,
-    res_to_screen, compute_crop_delta, apply_crop_changes, autokey_crop,
-    handle_window_position, suppressed_handles_for_strip, SELECT_RADIUS
+    get_handle_positions, is_strip_visible, point_in_polygon,
+    get_sequencer_scene, get_open_container, get_strips, get_selected_strips,
+    get_strip_dimensions, get_strip_flip_state,
+    compute_crop_delta, apply_crop_changes, autokey_crop,
+    handle_window_position, suppressed_handles_for_strip,
+    CROP_PROPS, SELECT_RADIUS
 )
 from .crop_drawing import draw_crop_handles
 
@@ -43,14 +44,15 @@ class EASYCROP_OT_crop(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context: bpy.types.Context):
-        scene = context.scene
-        if not scene.sequence_editor:
+        space = context.space_data
+        if not space or space.type != 'SEQUENCE_EDITOR':
+            return False
+        if space.view_type not in {'PREVIEW', 'SEQUENCER_PREVIEW'}:
             return False
 
-        space = context.space_data
-        if space and space.type == 'SEQUENCE_EDITOR':
-            if space.view_type not in {'PREVIEW', 'SEQUENCER_PREVIEW'}:
-                return False
+        scene = get_sequencer_scene(context)
+        if not scene.sequence_editor:
+            return False
 
         if scene.sequence_editor.active_strip and hasattr(scene.sequence_editor.active_strip, 'crop'):
             return True
@@ -62,18 +64,23 @@ class EASYCROP_OT_crop(bpy.types.Operator):
         return False
 
     def invoke(self, context: bpy.types.Context, event: bpy.types.Event):
-        crop_state = get_crop_state()
-
-        if crop_state['active']:
+        if is_crop_active():
             self.report({'WARNING'}, "Crop mode already active")
             return {'CANCELLED'}
 
-        strip = context.scene.sequence_editor.active_strip
-        current_frame = context.scene.frame_current
+        # poll() cannot ask this: a menu polls with its own region. In the
+        # combined view, operator search can start here from the timeline, whose
+        # view2d would put every hit test in the wrong place.
+        if not context.region or context.region.type != 'PREVIEW':
+            self.report({'WARNING'}, "Move the pointer over the preview to crop")
+            return {'CANCELLED'}
+
+        scene = get_sequencer_scene(context)
+        strip = scene.sequence_editor.active_strip
 
         has_suitable_active = (strip and
                               hasattr(strip, 'crop') and
-                              is_strip_visible_at_frame(strip, current_frame))
+                              is_strip_visible(strip, scene))
 
         if not has_suitable_active:
             # Try to find a strip under the mouse
@@ -90,24 +97,22 @@ class EASYCROP_OT_crop(bpy.types.Operator):
                 if not event.shift:
                     bpy.ops.sequencer.select_all(action='DESELECT')
                 clicked_strip.select = True
-                context.scene.sequence_editor.active_strip = clicked_strip
+                scene.sequence_editor.active_strip = clicked_strip
                 strip = clicked_strip
-                has_suitable_active = True
             else:
-                self.report({'INFO'}, "No croppable strip found - select an image/movie strip")
+                self.report({'INFO'}, "No croppable strip found")
                 return {'CANCELLED'}
 
-        if not has_suitable_active:
-            self.report({'INFO'}, "No suitable strip for cropping")
-            return {'CANCELLED'}
-
         self.active_corner = -1
-        # The cursor the next delta is measured from, and the crop this drag has
-        # accepted so far. crop_start stays separate because ESC restores to it.
+        # The cursor the next delta is measured from.
         self.mouse_last = (0.0, 0.0)
-        self.crop_start = (0.0, 0.0, 0.0, 0.0)
-        self.crop_current = (0.0, 0.0, 0.0, 0.0)
-        self.timer = None
+        # Three crops: what ESC goes back to, what this drag started from, and
+        # what it has accepted so far.
+        self.session_start = self._read_crop(strip)
+        self.crop_start = self.session_start
+        self.crop_current = self.session_start
+        # Handles that changed the crop, for finish() to key.
+        self.dragged_handles = set()
         # True between hiding the pointer for a drag and putting it back.
         # finish() consults it, because a session can end mid-drag.
         self.cursor_hidden = False
@@ -127,15 +132,9 @@ class EASYCROP_OT_crop(bpy.types.Operator):
             set_draw_handle(None)
 
         set_crop_active(True)
-        set_draw_data({'active_corner': -1})
-
-        if strip and hasattr(strip, 'crop') and strip.crop:
-            crop_data = strip.crop
-            self.crop_start = (float(crop_data.min_x), float(crop_data.max_x),
-                               float(crop_data.min_y), float(crop_data.max_y))
-        else:
-            self.crop_start = (0.0, 0.0, 0.0, 0.0)
-        self.crop_current = self.crop_start
+        set_draw_data({'active_corner': -1,
+                       'mouse_x': event.mouse_region_x,
+                       'mouse_y': event.mouse_region_y})
 
         handler = bpy.types.SpaceSequenceEditor.draw_handler_add(
             draw_crop_handles, (), 'PREVIEW', 'POST_PIXEL')
@@ -143,29 +142,32 @@ class EASYCROP_OT_crop(bpy.types.Operator):
 
         context.area.tag_redraw()
 
-        wm = context.window_manager
-        self.timer = wm.event_timer_add(0.01, window=context.window)
-        wm.modal_handler_add(self)
+        context.window_manager.modal_handler_add(self)
 
         return {'RUNNING_MODAL'}
+
+    @staticmethod
+    def _read_crop(strip):
+        """The strip's crop as the float tuple a drag accumulates onto."""
+        crop = strip.crop
+        return (float(crop.min_x), float(crop.max_x),
+                float(crop.min_y), float(crop.max_y))
 
     def modal(self, context: bpy.types.Context, event: bpy.types.Event):
         draw_data = get_draw_data()
 
-        if hasattr(event, 'mouse_region_x') and hasattr(event, 'mouse_region_y'):
-            draw_data['mouse_x'] = event.mouse_region_x
-            draw_data['mouse_y'] = event.mouse_region_y
-            set_draw_data(draw_data)
+        draw_data['mouse_x'] = event.mouse_region_x
+        draw_data['mouse_y'] = event.mouse_region_y
 
-        if event.type == 'TIMER':
-            for area in context.screen.areas:
-                if area.type == 'SEQUENCE_EDITOR':
-                    area.tag_redraw()
-            return {'RUNNING_MODAL'}
-
-        strip = context.scene.sequence_editor.active_strip
-        if not strip:
+        scene = get_sequencer_scene(context)
+        strip = scene.sequence_editor.active_strip
+        if not strip or not hasattr(strip, 'crop'):
             return self.finish(context)
+
+        # The highlight follows the pointer, and every other event here can
+        # change what is drawn.
+        if not event.type.startswith('TIMER'):
+            context.area.tag_redraw()
 
         if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
             corner = self._get_corner_at_mouse(context, event)
@@ -173,16 +175,10 @@ class EASYCROP_OT_crop(bpy.types.Operator):
             if corner >= 0:
                 self.active_corner = corner
                 draw_data['active_corner'] = corner
-                set_draw_data(draw_data)
                 self.mouse_last = (event.mouse_region_x, event.mouse_region_y)
                 self._hide_cursor(context)
 
-                if strip and hasattr(strip, 'crop') and strip.crop:
-                    crop_data = strip.crop
-                    self.crop_start = (float(crop_data.min_x), float(crop_data.max_x),
-                                       float(crop_data.min_y), float(crop_data.max_y))
-                else:
-                    self.crop_start = (0.0, 0.0, 0.0, 0.0)
+                self.crop_start = self._read_crop(strip)
                 self.crop_current = self.crop_start
             else:
                 mouse_pos = Vector((event.mouse_region_x, event.mouse_region_y))
@@ -199,7 +195,7 @@ class EASYCROP_OT_crop(bpy.types.Operator):
                     if not event.shift:
                         bpy.ops.sequencer.select_all(action='DESELECT')
                     clicked_strip.select = True
-                    context.scene.sequence_editor.active_strip = clicked_strip
+                    scene.sequence_editor.active_strip = clicked_strip
                     # This addon's own operator, registered into Blender's
                     # own namespace, so no type stub knows about it.
                     bpy.ops.sequencer.crop('INVOKE_DEFAULT')  # pyright: ignore[reportAttributeAccessIssue]
@@ -208,44 +204,30 @@ class EASYCROP_OT_crop(bpy.types.Operator):
                     return self.finish(context)
 
         elif event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
-            self._autokey_if_changed(context, strip)
+            self._note_dragged_handle(strip)
             self._restore_cursor(context, self.active_corner)
             self.active_corner = -1
             draw_data['active_corner'] = -1
-            set_draw_data(draw_data)
 
         elif event.type == 'MOUSEMOVE' and self.active_corner >= 0:
-            self._update_crop(context, event)
-            for area in context.screen.areas:
-                if area.type == 'SEQUENCE_EDITOR':
-                    area.tag_redraw()
-            return {'RUNNING_MODAL'}
+            self._update_crop(context, event, strip)
 
         elif event.type in {'RET', 'NUMPAD_ENTER'}:
             return self.finish(context)
 
         elif event.type == 'ESC':
-            if strip and hasattr(strip, 'crop') and strip.crop:
-                crop_data = strip.crop
-                crop_data.min_x = int(self.crop_start[0])
-                crop_data.max_x = int(self.crop_start[1])
-                crop_data.min_y = int(self.crop_start[2])
-                crop_data.max_y = int(self.crop_start[3])
+            # Back to the start of the session, not of the last drag: a
+            # canceled operator pushes no undo step, so whatever it leaves
+            # behind cannot be undone.
+            for prop, value in zip(CROP_PROPS, self.session_start):
+                setattr(strip.crop, prop, int(value))
             return self.finish(context, cancelled=True)
 
         elif event.type == 'C' and event.alt and event.value == 'PRESS':
-            if strip and hasattr(strip, 'crop') and strip.crop:
-                crop_data = strip.crop
-                crop_data.min_x = 0
-                crop_data.max_x = 0
-                crop_data.min_y = 0
-                crop_data.max_y = 0
-                self.crop_start = (0.0, 0.0, 0.0, 0.0)
-                self.crop_current = self.crop_start
-                for area in context.screen.areas:
-                    if area.type == 'SEQUENCE_EDITOR':
-                        area.tag_redraw()
-            return {'RUNNING_MODAL'}
+            for prop in CROP_PROPS:
+                setattr(strip.crop, prop, 0)
+            self.crop_start = (0.0, 0.0, 0.0, 0.0)
+            self.crop_current = self.crop_start
 
         elif event.type in {'MIDDLEMOUSE', 'WHEELUPMOUSE', 'WHEELDOWNMOUSE'}:
             return {'PASS_THROUGH'}
@@ -265,13 +247,16 @@ class EASYCROP_OT_crop(bpy.types.Operator):
         return {'RUNNING_MODAL'}
 
     def finish(self, context, cancelled=False):
-        """Take down the draw handler, the timer and the overlay state.
+        """Key what was dragged, and take down the draw handler and overlays.
 
         Reachable from modal(), from cancel(), and from the branch that hands
         over to a click on another strip, so everything it removes is checked
         for having gone already.
         """
         set_crop_active(False)
+
+        if not cancelled:
+            self._autokey_dragged_handles(context)
 
         # A session can end mid-drag - ESC, or a handover to another strip -
         # and an unrestored pointer stays invisible for the rest of the session.
@@ -281,13 +266,6 @@ class EASYCROP_OT_crop(bpy.types.Operator):
         # as having saved False.
         if self.prev_show_gizmo is not None and context.space_data:
             context.space_data.show_gizmo = self.prev_show_gizmo
-
-        if self.timer:
-            try:
-                context.window_manager.event_timer_remove(self.timer)
-            except ValueError:
-                pass
-            self.timer = None
 
         if get_draw_handle() is not None:
             try:
@@ -341,9 +319,10 @@ class EASYCROP_OT_crop(bpy.types.Operator):
             return
 
         if handle_index >= 0:
+            scene = get_sequencer_scene(context)
             position = handle_window_position(
-                context.scene.sequence_editor.active_strip,
-                context.scene, context.region, handle_index)
+                scene.sequence_editor.active_strip,
+                scene, context.region, handle_index)
             if position:
                 context.window.cursor_warp(*position)
 
@@ -362,10 +341,10 @@ class EASYCROP_OT_crop(bpy.types.Operator):
         decides what a click grabs, that one what lights up.
         """
         mouse_pos = Vector((event.mouse_region_x, event.mouse_region_y))
-        corners, midpoints, suppressed = self._get_crop_corners(context)
+        positions, suppressed = self._get_handles(context)
 
         best, best_distance = -1, SELECT_RADIUS
-        for i, pos in enumerate(list(corners) + list(midpoints)):
+        for i, pos in enumerate(positions):
             if i in suppressed:
                 continue
             distance = (pos - mouse_pos).length
@@ -374,71 +353,50 @@ class EASYCROP_OT_crop(bpy.types.Operator):
 
         return best
 
-    def _get_crop_corners(self, context):
-        """Screen positions of the eight handles, and which are suppressed.
+    def _get_handles(self, context):
+        """The active strip's (positions, suppressed), both from one read of it.
 
-        Returns (corners, midpoints, suppressed). The suppressed set is derived
-        here so that it and the positions come from one read of the strip; a
-        set computed separately can disagree with the distances the hit test
-        then measures.
+        A suppressed set computed separately can disagree with the distances
+        the hit test then measures.
         """
-        strip = context.scene.sequence_editor.active_strip
-        scene = context.scene
-        if not strip or not context.region:
-            return [], [], frozenset()
-
-        corners, _, _ = get_strip_geometry_with_flip_support(strip, scene)
-        edge_midpoints = get_edge_midpoints(corners)
-
-        view2d = context.region.view2d
-
-        screen_corners = [
-            Vector(res_to_screen(c.x, c.y, scene, view2d))
-            for c in corners
-        ]
-        screen_midpoints = [
-            Vector(res_to_screen(m.x, m.y, scene, view2d))
-            for m in edge_midpoints
-        ]
-
-        suppressed = suppressed_handles_for_strip(
-            strip, scene, screen_corners + screen_midpoints)
-
-        return screen_corners, screen_midpoints, suppressed
+        scene = get_sequencer_scene(context)
+        strip = scene.sequence_editor.active_strip
+        positions, _ = get_handle_positions(strip, scene, context.region.view2d)
+        return positions, suppressed_handles_for_strip(strip, scene, positions)
 
     def cancel(self, context: bpy.types.Context):
         """Called when operator is canceled by Blender."""
         return self.finish(context, cancelled=True)
 
-    def _autokey_if_changed(self, context, strip):
-        """Key the channels this drag moved, if auto-key is on.
+    def _note_dragged_handle(self, strip):
+        """Remember the handle just released, if it moved anything.
 
-        Fires per handle release rather than once at the end, because a single
-        modal session can drag several handles and each is its own edit. The
-        undo step is not this method's problem: unlike the gizmo, this operator
-        carries bl_options {'REGISTER', 'UNDO'} and Blender pushes one when the
-        modal finishes, so the keys inserted here land inside it.
+        A click that moved nothing must not leave a keyframe behind.
         """
-        if self.active_corner < 0:
-            return
-        if not strip or not hasattr(strip, 'crop') or not strip.crop:
+        if self.active_corner >= 0 and self._read_crop(strip) != self.crop_start:
+            self.dragged_handles.add(self.active_corner)
+
+    def _autokey_dragged_handles(self, context):
+        """Key the channels this session's drags moved, if auto-key is on.
+
+        WARNING: call this when the session ends, not at each release. ESC puts
+        the crop back, and keys inserted along the way would outlive it. The
+        undo step Blender pushes when the modal finishes takes these in.
+        """
+        strip = get_sequencer_scene(context).sequence_editor.active_strip
+        if not strip or not hasattr(strip, 'crop'):
             return
 
-        # A click that moved nothing must not leave a keyframe behind.
-        started_at = tuple(int(v) for v in self.crop_start)
-        ended_at = (strip.crop.min_x, strip.crop.max_x,
-                    strip.crop.min_y, strip.crop.max_y)
-        if ended_at == started_at:
-            return
+        # Enter ends a session with the button still down.
+        self._note_dragged_handle(strip)
 
         flip_x, flip_y = get_strip_flip_state(strip)
-        autokey_crop(context, strip, self.active_corner, flip_x, flip_y)
+        for handle_index in sorted(self.dragged_handles):
+            autokey_crop(context, strip, handle_index, flip_x, flip_y)
 
-    def _update_crop(self, context, event):
+    def _update_crop(self, context, event, strip):
         """Update crop values based on mouse drag with flip support."""
-        strip = context.scene.sequence_editor.active_strip
-        if not strip or not hasattr(strip, 'crop') or not strip.crop:
-            return
+        scene = get_sequencer_scene(context)
 
         # Movement since the previous event, not since the grab -
         # apply_crop_changes has the accumulation contract.
@@ -447,8 +405,8 @@ class EASYCROP_OT_crop(bpy.types.Operator):
         self.mouse_last = (event.mouse_region_x, event.mouse_region_y)
 
         dx_res, dy_res, flip_x, flip_y = compute_crop_delta(
-            dx, dy, context.region.view2d, strip, context.scene)
-        strip_width, strip_height = get_strip_dimensions(strip, context.scene)
+            dx, dy, context.region.view2d, strip, scene)
+        strip_width, strip_height = get_strip_dimensions(strip, scene)
         self.crop_current = apply_crop_changes(
             self.active_corner, strip, dx_res, dy_res,
             self.crop_current, strip_width, strip_height, flip_x, flip_y)
@@ -492,7 +450,7 @@ class EASYCROP_OT_crop(bpy.types.Operator):
         return None
 
     def _get_visible_strips(self, context):
-        """Croppable strips visible at the current frame, sorted top to bottom.
+        """Croppable strips the preview is showing, sorted top to bottom.
 
         WARNING: the crop filter is load-bearing, not tidiness. A strip with no
         crop also has no transform, and get_strip_geometry_with_flip_support
@@ -501,30 +459,18 @@ class EASYCROP_OT_crop(bpy.types.Operator):
         hands such a strip the whole render rectangle, and a sound strip on a
         higher channel then swallows every click-through test.
         """
-        scene = context.scene
+        scene = get_sequencer_scene(context)
         if not scene.sequence_editor:
             return []
 
-        current_frame = scene.frame_current
-        strips = []
-
-        for strip in get_strips(scene.sequence_editor):
-            if hasattr(strip, 'crop') and is_strip_visible_at_frame(strip, current_frame):
-                strips.append(strip)
-
+        strips = [strip for strip
+                  in get_strips(get_open_container(scene.sequence_editor))
+                  if hasattr(strip, 'crop') and is_strip_visible(strip, scene)]
         strips.sort(key=lambda s: s.channel, reverse=True)
         return strips
 
     def _is_mouse_over_strip(self, context, strip, mouse_pos):
         """Check if mouse is over the given strip with flip support."""
-        scene = context.scene
-        corners, _, _ = get_strip_geometry_with_flip_support(strip, scene)
-
-        view2d = context.region.view2d
-
-        screen_corners = [
-            Vector(res_to_screen(c.x, c.y, scene, view2d))
-            for c in corners
-        ]
-
-        return point_in_polygon(mouse_pos, screen_corners)
+        positions, _ = get_handle_positions(
+            strip, get_sequencer_scene(context), context.region.view2d)
+        return point_in_polygon(mouse_pos, positions[:4])

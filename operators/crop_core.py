@@ -47,11 +47,30 @@ _draw_data = {}        # what that handler needs: active_corner, mouse_x, mouse_
 _crop_active = False   # a modal crop is running, so the gizmo tool stands down
 
 
-def get_strips(sequence_editor):
-    """Get the strip collection from a SequenceEditor (compat for 4.4/5.0)."""
+def get_sequencer_scene(context):
+    """The scene the sequencer is showing.
+
+    WARNING: never read context.scene for this. Since 5.0 the sequencer has a
+    scene of its own, and the window's active scene can be a different one with
+    other strips, or none.
+    """
+    return getattr(context, "sequencer_scene", None) or context.scene
+
+
+def get_strips(owner):
+    """The strips of a SequenceEditor or a meta strip (compat for 4.4/5.0)."""
     if _USE_STRIPS_API:
-        return sequence_editor.strips
-    return sequence_editor.sequences
+        return owner.strips
+    return owner.sequences
+
+
+def get_open_container(sequence_editor):
+    """The meta strip open for editing, or the sequence editor itself.
+
+    Either one holds the strips and channels the preview is showing.
+    """
+    metas = sequence_editor.meta_stack
+    return metas[-1] if len(metas) else sequence_editor
 
 
 def get_selected_strips(context):
@@ -66,9 +85,23 @@ def get_selected_strips(context):
     return strips if strips is not None else ()
 
 
-def is_strip_visible_at_frame(strip, frame):
-    """Check if a strip is visible at the given frame."""
-    return (strip.frame_final_start <= frame <= strip.frame_final_end and not strip.mute)
+def get_strip_range(strip):
+    """The strip's first frame and the frame after its last, as (start, end)."""
+    # The frame_final names go away in Blender 6.0. Their replacements arrived
+    # together in 5.1, so one test covers all three.
+    if hasattr(strip, "content_start"):
+        start = strip.content_start + strip.left_handle_offset
+        return start, start + strip.duration
+    return strip.frame_final_start, strip.frame_final_end
+
+
+def is_strip_visible(strip, scene):
+    """Whether the preview shows this strip at the scene's current frame."""
+    start, end = get_strip_range(strip)
+    if strip.mute or not start <= scene.frame_current < end:
+        return False
+    channels = get_open_container(scene.sequence_editor).channels
+    return not channels[strip.channel].mute
 
 
 def point_in_polygon(point, polygon):
@@ -80,16 +113,10 @@ def point_in_polygon(point, polygon):
     p1x, p1y = polygon[0].x, polygon[0].y
     for i in range(1, n + 1):
         p2x, p2y = polygon[i % n].x, polygon[i % n].y
-        if y > min(p1y, p2y):
-            if y <= max(p1y, p2y):
-                if x <= max(p1x, p2x):
-                    # Safe unguarded: reaching here needs y > min and
-                    # y <= max, which no y satisfies when p1y == p2y. A
-                    # `p1y != p2y` guard is dead, and its else branch leaves
-                    # xinters unbound.
-                    xinters = (y - p1y) * (p2x - p1x) / (p2y - p1y) + p1x
-                    if p1x == p2x or x <= xinters:
-                        inside = not inside
+        # A horizontal edge never passes this, so the division is safe.
+        if min(p1y, p2y) < y <= max(p1y, p2y):
+            if x <= (y - p1y) * (p2x - p1x) / (p2y - p1y) + p1x:
+                inside = not inside
         p1x, p1y = p2x, p2y
 
     return inside
@@ -198,6 +225,20 @@ def res_to_screen(point_x, point_y, scene, view2d):
         point_y - render.resolution_y / 2, clip=False)
 
 
+def get_handle_positions(strip, scene, view2d):
+    """Where the handles belong on screen, as (positions, center).
+
+    positions holds eight Vectors in region pixels: corners 0-3 (BL, TL, TR,
+    BR), then edge midpoints 4-7 (left, top, right, bottom). center is where
+    the crop symbol goes.
+    """
+    corners, center, _ = get_strip_geometry_with_flip_support(strip, scene)
+    points = [*corners, *get_edge_midpoints(corners), Vector(center)]
+    *positions, center = [Vector(res_to_screen(p.x, p.y, scene, view2d))
+                          for p in points]
+    return positions, center
+
+
 def handle_screen_angle(screen_corners):
     """The angle every crop handle is drawn at, from the quad's first edge.
 
@@ -236,14 +277,8 @@ def handle_window_position(strip, scene, region, handle_index):
     if not strip or not hasattr(strip, 'crop') or not region or not region.view2d:
         return None
 
-    corners, _, _ = get_strip_geometry_with_flip_support(strip, scene)
-    if handle_index < 4:
-        handle_pos = corners[handle_index]
-    else:
-        handle_pos = get_edge_midpoints(corners)[handle_index - 4]
-
-    screen_x, screen_y = res_to_screen(
-        handle_pos.x, handle_pos.y, scene, region.view2d)
+    positions, _ = get_handle_positions(strip, scene, region.view2d)
+    screen_x, screen_y = positions[handle_index]
 
     x = min(max(int(screen_x), 0), max(region.width - 1, 0))
     y = min(max(int(screen_y), 0), max(region.height - 1, 0))
@@ -362,7 +397,7 @@ def autokey_crop(context, strip, handle_index, flip_x, flip_y):
     if tool_settings is None or not tool_settings.use_keyframe_insert_auto:
         return ()
 
-    frame = context.scene.frame_current
+    frame = get_sequencer_scene(context).frame_current
     keyed = crop_props_for_handle(handle_index, flip_x, flip_y)
     for prop in keyed:
         strip.crop.keyframe_insert(prop, frame=frame, group="Crop")
@@ -638,14 +673,13 @@ def get_strip_geometry_with_flip_support(strip, scene):
 
 # --- State management functions ---
 
-def get_crop_state():
-    """Whether a modal crop is running, as {'active': bool}.
+def is_crop_active():
+    """Whether a modal crop is running.
 
     The gizmo tool's poll() and its draw handler both stand down while one is,
     so this is read on every redraw - keep it cheap.
     """
-    global _crop_active
-    return {'active': _crop_active}
+    return _crop_active
 
 
 def set_crop_active(active):

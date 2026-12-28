@@ -17,7 +17,7 @@ VERSIONS = ["4.4", "4.5", "5.0", "5.1", "5.2", "5.3"]
 TESTS = ["smoke.py", "test_crop.py", "test_commit.py", "test_hittest.py",
          "test_cursor.py", "test_drawing.py", "test_poll.py",
          "test_callbacks.py", "test_suppression.py", "test_origin.py",
-         "test_sizes.py"]
+         "test_sizes.py", "test_visibility.py"]
 
 HERE = Path(__file__).resolve().parent
 

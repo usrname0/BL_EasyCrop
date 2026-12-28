@@ -9,8 +9,9 @@ from bpy.types import WorkSpaceTool
 
 from .operators.crop_operators import EASYCROP_OT_crop, get_preview_keymap_name
 from .operators.crop_core import (
-    is_strip_visible_at_frame,
-    get_crop_state,
+    is_strip_visible,
+    is_crop_active,
+    get_sequencer_scene,
     clear_crop_state,
     get_draw_handle,
     get_selected_strips
@@ -30,7 +31,7 @@ class EASYCROP_OT_clear_crop(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context: bpy.types.Context):
-        if not context.scene.sequence_editor:
+        if not get_sequencer_scene(context).sequence_editor:
             return False
 
         for strip in get_selected_strips(context):
@@ -84,25 +85,23 @@ class EASYCROP_TOOL_crop_handles(WorkSpaceTool):
     @staticmethod
     def draw_settings(context, layout, tool):
         """Report in the tool header why handles are or are not showing."""
-        seq_editor = context.scene.sequence_editor
+        scene = get_sequencer_scene(context)
+        seq_editor = scene.sequence_editor
         if not seq_editor:
             layout.label(text="No sequence editor")
             return
 
         active_strip = seq_editor.active_strip
-        current_frame = context.scene.frame_current
-
-        crop_state = get_crop_state()
-        if crop_state['active']:
+        if is_crop_active():
             layout.label(text="Modal crop mode active", icon='INFO')
             layout.label(text="(Handles tool disabled)")
         elif active_strip and hasattr(active_strip, 'crop'):
-            if is_strip_visible_at_frame(active_strip, current_frame):
+            if is_strip_visible(active_strip, scene):
                 layout.label(text=f"Ready: {active_strip.name}")
                 layout.label(text="Drag handles to crop directly")
                 layout.label(text="Click center to start modal mode")
             else:
-                layout.label(text="Strip not at current frame")
+                layout.label(text="Strip is not showing at this frame")
         else:
             layout.label(text="Select a croppable strip")
 
@@ -171,12 +170,11 @@ def register():
 
 def unregister():
     """Undo everything register() did, in reverse order."""
-    clear_crop_state()
-
-    # Restore gizmo visibility in case a modal crop was interrupted with the
-    # gizmos hidden. There is no screen in background mode.
+    # A modal crop hides the gizmos while it runs; put them back if this
+    # interrupts one. Otherwise they are the user's setting, not ours. There is
+    # no screen in background mode.
     screen = getattr(bpy.context, "screen", None)
-    if screen is not None:
+    if is_crop_active() and screen is not None:
         for area in screen.areas:
             if area.type == 'SEQUENCE_EDITOR':
                 for space in area.spaces:
@@ -201,6 +199,7 @@ def unregister():
     handle = get_draw_handle()
     if handle is not None:
         bpy.types.SpaceSequenceEditor.draw_handler_remove(handle, 'PREVIEW')
+    clear_crop_state()
 
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)

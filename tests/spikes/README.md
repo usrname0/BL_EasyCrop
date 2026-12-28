@@ -1,7 +1,7 @@
 # Spikes
 
-Not part of `tests/run.py`. These need a GUI, and one of them needs a hand on the
-mouse, so neither can be a pass/fail check. They are kept because the questions
+Not part of `tests/run.py`. These need a GUI, and some need a hand on the
+mouse, so none can run in the headless suite. They are kept because the questions
 they answer come back, and because reviving one should start from the
 measurement rather than from an argument.
 
@@ -55,6 +55,18 @@ with what caused it, and `GRABBED` names the handle actually picked.
 
 Not answerable by warping the pointer: see `../../BLENDER.md` -> *A scripted
 hover cannot be trusted without a call-count control*.
+
+## `interaction_gui.py`
+
+Drives real drags, sessions, ESC and Ctrl+Z through both interfaces with
+simulated events, and prints one `OK` or `WRONG` line per check.
+
+    blender.exe --factory-startup --enable-event-simulate \
+        --python tests/spikes/interaction_gui.py [-- <workspace root>]
+
+Covers what a stand-in `self` cannot: which view and which editor the tools
+answer in, the sequencer showing another scene than the window, and what ESC and
+undo leave behind. Give it an older checkout to confirm a check can fail.
 
 ## `strip_sizes_gui.py`
 

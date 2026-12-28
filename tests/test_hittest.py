@@ -182,8 +182,8 @@ class FakeOperator:
         self._handles = handles
         self._suppressed = suppressed
 
-    def _get_crop_corners(self, context):
-        return self._handles[:4], self._handles[4:], self._suppressed
+    def _get_handles(self, context):
+        return self._handles, self._suppressed
 
 
 def grab_at(handles, x, y, suppressed=frozenset()):
@@ -194,8 +194,7 @@ def grab_at(handles, x, y, suppressed=frozenset()):
 
 def hover_at(handles, x, y, suppressed=frozenset()):
     """Drive _get_hovered_corner against the same set."""
-    return _get_hovered_corner(list(handles[:4]), list(handles[4:]), x, y,
-                               suppressed)
+    return _get_hovered_corner(handles, x, y, suppressed)
 
 
 def square_handles(left, bottom, right, top):

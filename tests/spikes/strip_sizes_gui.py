@@ -64,10 +64,25 @@ def strips():
     return core.get_strips(STATE["scene"].sequence_editor)
 
 
+def new_effect(collection, kind, channel=1, under=None):
+    """new_effect, whose arguments were renamed in 5.0 and again in 5.1."""
+    names = collection.bl_rna.functions["new_effect"].parameters.keys()
+    args = {"length": 9} if "length" in names else {"frame_end": 10}
+    if under:
+        args["input1" if "input1" in names else "seq1"] = under
+    return collection.new_effect(kind, kind, channel, 1, **args)
+
+
+def set_size(strip, width, height):
+    """Before 5.2 a color strip has no size and always fills the frame."""
+    if hasattr(strip, "width"):
+        strip.width, strip.height = width, height
+
+
 def color(width=400, height=300, channel=1):
-    strip = strips().new_effect("color", 'COLOR', channel, 1, length=9)
+    strip = new_effect(strips(), 'COLOR', channel)
     strip.color = (1, 1, 1)
-    strip.width, strip.height = width, height
+    set_size(strip, width, height)
     return strip
 
 
@@ -93,9 +108,9 @@ def scene_camera(percent=100):
 
 def scene_sequencer():
     other = other_scene()
-    inner = core.get_strips(other.sequence_editor_create()).new_effect(
-        "inner", 'COLOR', 1, 1, length=9)
-    inner.color, inner.width, inner.height = (1, 1, 1), 800, 600
+    inner = new_effect(core.get_strips(other.sequence_editor_create()), 'COLOR')
+    inner.color = (1, 1, 1)
+    set_size(inner, 800, 600)
     strip = strips().new_scene("scene", other, 1, 1)
     strip.scene_input = 'SEQUENCER'
     return strip
@@ -113,7 +128,7 @@ def mask():
 
 
 def text():
-    strip = strips().new_effect("text", 'TEXT', 1, 1, length=9)
+    strip = new_effect(strips(), 'TEXT')
     strip.text, strip.color = "I", (1, 1, 1, 1)
     strip.use_box, strip.box_color, strip.box_margin = True, (1, 1, 1, 1), 1.0
     return strip
@@ -129,7 +144,7 @@ def meta():
 
 def effect(kind):
     under = color(800, 600)
-    strip = strips().new_effect(kind, kind, 3, 1, length=9, input1=under)
+    strip = new_effect(strips(), kind, 3, under)
     under.mute = False
     return strip
 

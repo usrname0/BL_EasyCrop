@@ -12,12 +12,10 @@ import math
 from gpu_extras.batch import batch_for_shader
 
 from .crop_core import (
-    get_crop_state, get_draw_data, set_draw_data,
-    get_strip_geometry_with_flip_support, handle_screen_angle,
-    HANDLE_COLOR, ACCENT_COLOR,
-    get_edge_midpoints, is_strip_visible_at_frame,
-    res_to_screen, suppressed_handles_for_strip,
-    HANDLE_RADIUS, SELECT_RADIUS
+    is_crop_active, get_draw_data, get_sequencer_scene,
+    get_handle_positions, handle_screen_angle, is_strip_visible,
+    suppressed_handles_for_strip,
+    HANDLE_COLOR, ACCENT_COLOR, HANDLE_RADIUS, SELECT_RADIUS
 )
 
 
@@ -137,16 +135,14 @@ def draw_rotated_square(center_x, center_y, half_size, angle, color):
 
 def draw_crop_handles():
     """Draw the modal operator's handles; installed as a PREVIEW draw handler."""
-    crop_state = get_crop_state()
-
-    if not crop_state['active']:
+    if not is_crop_active():
         return
 
     context = bpy.context
     if not context.area or context.area.type != 'SEQUENCE_EDITOR':
         return
 
-    scene = context.scene
+    scene = get_sequencer_scene(context)
     if not scene.sequence_editor:
         return
 
@@ -154,56 +150,33 @@ def draw_crop_handles():
     if not strip or not hasattr(strip, 'crop'):
         return
 
-    current_frame = scene.frame_current
-    if not is_strip_visible_at_frame(strip, current_frame):
+    if not is_strip_visible(strip, scene):
         return
-
-    draw_data = get_draw_data()
-    if not draw_data:
-        set_draw_data({'active_corner': -1})
-        draw_data = get_draw_data()
-
-    # mouse_x/mouse_y are absent until the first MOUSEMOVE, so the hover test
-    # measures against the region origin for one frame.
-    active_corner = draw_data.get('active_corner', -1)
-    mouse_x = draw_data.get('mouse_x', 0)
-    mouse_y = draw_data.get('mouse_y', 0)
-
-    corners, (center_x, center_y), _ = \
-        get_strip_geometry_with_flip_support(strip, scene)
-    edge_midpoints = get_edge_midpoints(corners)
 
     region = context.region
     if not region:
         return
 
-    view2d = region.view2d
+    # invoke() fills all three in before it installs this handler.
+    draw_data = get_draw_data()
+    active_corner = draw_data['active_corner']
+    mouse_x, mouse_y = draw_data['mouse_x'], draw_data['mouse_y']
 
-    screen_corners = [
-        res_to_screen(c.x, c.y, scene, view2d) for c in corners
-    ]
-    screen_midpoints = [
-        res_to_screen(m.x, m.y, scene, view2d) for m in edge_midpoints
-    ]
-
-    screen_center = res_to_screen(center_x, center_y, scene, view2d)
-    draw_crop_symbol_at(screen_center[0], screen_center[1])
+    positions, center = get_handle_positions(strip, scene, region.view2d)
+    draw_crop_symbol_at(center.x, center.y)
 
     # Handles a collapsed crop has made useless are neither drawn nor lit nor
     # grabbable. _get_corner_at_mouse asks crop_core the same question with the
     # same positions, so what lights up is always what a click would take.
-    suppressed = suppressed_handles_for_strip(
-        strip, scene, screen_corners + screen_midpoints)
+    suppressed = suppressed_handles_for_strip(strip, scene, positions)
 
-    hover_corner = _get_hovered_corner(screen_corners, screen_midpoints,
-                                       mouse_x, mouse_y, suppressed)
+    hover_corner = _get_hovered_corner(positions, mouse_x, mouse_y, suppressed)
 
     # The same helper the gizmo tool's two draw paths use, so a handle cannot
     # change appearance at the instant a drag starts.
-    angle = handle_screen_angle(screen_corners)
+    angle = handle_screen_angle(positions)
 
-    # Corners 0-3 then edge midpoints 4-7, the numbering apply_crop_changes uses.
-    for i, pos in enumerate(screen_corners + screen_midpoints):
+    for i, pos in enumerate(positions):
         if i in suppressed:
             continue
         highlighted = i == active_corner or i == hover_corner
@@ -211,8 +184,7 @@ def draw_crop_handles():
                             ACCENT_COLOR if highlighted else HANDLE_COLOR)
 
 
-def _get_hovered_corner(screen_corners, screen_midpoints, mouse_x, mouse_y,
-                        suppressed):
+def _get_hovered_corner(positions, mouse_x, mouse_y, suppressed):
     """The handle nearest the cursor within SELECT_RADIUS, or -1.
 
     WARNING: this must agree with _get_corner_at_mouse on the radius, the
@@ -222,7 +194,7 @@ def _get_hovered_corner(screen_corners, screen_midpoints, mouse_x, mouse_y,
     """
     best, best_distance = -1, SELECT_RADIUS
 
-    for i, pos in enumerate(screen_corners + screen_midpoints):
+    for i, pos in enumerate(positions):
         if i in suppressed:
             continue
         distance = math.hypot(pos[0] - mouse_x, pos[1] - mouse_y)
